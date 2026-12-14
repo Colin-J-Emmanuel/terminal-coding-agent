@@ -59,7 +59,7 @@ flowchart LR
     X --> V["AST validator<br/>blocks os, subprocess, socket …"]
     V -->|safe| D["Docker sandbox<br/>--network none · --memory 100m<br/>timeout · isolated filesystem"]
     V -.->|blocked| O
-    D -.->|no Docker?| F["Subprocess fallback<br/>timeout + CPU limit"]
+    D -.->|no Docker + AGENT_ALLOW_SUBPROCESS_EXEC=1| F["Subprocess sandbox (opt-in)<br/>timeout + CPU limit"]
     D -->|stdout / stderr| O
     F -->|stdout / stderr| O
 ```
@@ -160,9 +160,11 @@ The validator is a first filter, not a security boundary — it's a blocklist, a
 blocklists are inherently incomplete. The real containment is the executor.
 
 When Docker is available, code runs inside a container (`--network none`, a hard
-memory cap, and an isolated filesystem), which provides genuine isolation. When
-Docker is not present, the tool falls back to the subprocess sandbox
-(timeout + resource limits) so it still works everywhere. The design favors
+memory cap, read-only filesystem, all capabilities dropped, non-root user, PID
+limit). On timeout the container is killed by name, because killing the
+`docker run` client alone leaves the container running. When Docker is not
+present, code execution is **refused** (fail closed). The subprocess sandbox is
+used only if you opt in with `AGENT_ALLOW_SUBPROCESS_EXEC=1`. The design favors
 *bounding what code can do* over trying to enumerate everything dangerous it
 might try.
 
@@ -176,12 +178,11 @@ rather than hidden:
   syntax checks. This has not been tested on large files or many files, where
   full-file regeneration gets riskier and more token-expensive; a line-level
   edit tool would be the next step for scale.
-- **Isolation depends on Docker being present.** With Docker, code runs in a
-  container with no network and an enforced memory cap — genuine isolation. The
-  AST validator alone can be evaded (`__import__`, `eval`, `importlib`), so on
-  machines *without* Docker the fallback subprocess sandbox is defense-in-depth,
-  not a hard boundary. Container hardening (seccomp, read-only rootfs, dropped
-  capabilities) would be the next step.
+- **Isolation depends on Docker being present.** The AST validator alone can be
+  evaded (`__import__`, `eval`, `importlib`), so without Docker the tool refuses
+  to run code unless `AGENT_ALLOW_SUBPROCESS_EXEC=1` is set. That opt-in
+  subprocess sandbox is defense-in-depth, not a hard boundary. A custom seccomp
+  profile would be the next hardening step for the container.
 - **Subprocess memory capping is platform-dependent.** In the *subprocess*
   fallback, `RLIMIT_AS` works on Linux but is refused by macOS, so the memory cap
   is skipped there (timeout and CPU cap still apply). The Docker path does not
@@ -245,7 +246,7 @@ All phases are complete. Listed in the order they were built in this project:
 - [x] **Phase 8 — Git integration:** status / diff / commit as separate, single-purpose agent tools
 - [x] **Phase 9 — Context management:** LLM summarization of older turns past a length threshold, keeping recent turns verbatim
 - [x] **Phase 10 — Multi-file refactoring:** composing search + read + write to rename a symbol everywhere it's used
-- [x] **Phase 11 — Container isolation:** Docker-based code execution (no network, enforced memory cap) with graceful fallback to the subprocess sandbox
+- [x] **Phase 11 — Container isolation:** Docker-based code execution (no network, enforced memory cap); fails closed without Docker, kills the container on timeout
 
 Possible future directions are noted in **Known Limitations**.
 
